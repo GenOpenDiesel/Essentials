@@ -26,7 +26,7 @@ dependencies {
     }
 
     constraints {
-        implementation("org.yaml:snakeyaml:1.28") {
+        implementation("org.yaml:snakeyaml:1.31") {
             because("Bukkit API ships old versions, Configurate requires modern versions")
         }
     }
