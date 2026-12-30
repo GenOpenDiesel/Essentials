@@ -300,11 +300,10 @@ public class Trade {
             if (ess.getSettings().isDebug()) {
                 ess.getLogger().log(Level.INFO, "charging user " + user.getName() + " money " + getMoney().toPlainString());
             }
-            if (!user.canAfford(getMoney()) && getMoney().signum() > 0) {
+            if (!takeIfAffordable(user, getMoney())) {
                 future.completeExceptionally(new ChargeException("notEnoughMoney", AdventureUtil.parsed(NumberUtil.displayCurrency(getMoney(), ess))));
                 return;
             }
-            user.takeMoney(getMoney());
         }
         if (getItemStack() != null) {
             if (ess.getSettings().isDebug()) {
@@ -319,11 +318,10 @@ public class Trade {
         }
         if (command != null) {
             final BigDecimal cost = getCommandCost(user);
-            if (!user.canAfford(cost) && cost.signum() > 0) {
+            if (!takeIfAffordable(user, cost)) {
                 future.completeExceptionally(new ChargeException("notEnoughMoney", AdventureUtil.parsed(NumberUtil.displayCurrency(cost, ess))));
                 return;
             }
-            user.takeMoney(cost);
         }
         if (getExperience() != null) {
             if (ess.getSettings().isDebug()) {
@@ -339,6 +337,17 @@ public class Trade {
         if (ess.getSettings().isDebug()) {
             ess.getLogger().log(Level.INFO, "charge user " + user.getName() + " completed");
         }
+    }
+
+    private static boolean takeIfAffordable(final IUser user, final BigDecimal cost) {
+        if (user instanceof User) {
+            return ((User) user).takeMoneyIfAffordable(cost);
+        }
+        if (!user.canAfford(cost) && cost.signum() > 0) {
+            return false;
+        }
+        user.takeMoney(cost);
+        return true;
     }
 
     public BigDecimal getMoney() {

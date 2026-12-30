@@ -6,6 +6,9 @@ dependencies {
     compileOnly('net.essentialsx.deps:VaultAPI:1.7') {
         exclude group: "org.bukkit", module: "bukkit"
     }
+    testImplementation('net.essentialsx.deps:VaultAPI:1.7') {
+        exclude group: "org.bukkit", module: "bukkit"
+    }
     compileOnly 'net.luckperms:api:5.3'
     compileOnly 'com.github.NEZNAMY:TAB-API:6.1.2'
     testImplementation 'com.github.NEZNAMY:TAB-API:6.1.2'

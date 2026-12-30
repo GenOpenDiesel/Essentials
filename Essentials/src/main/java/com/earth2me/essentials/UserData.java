@@ -5,6 +5,7 @@ import com.earth2me.essentials.config.EssentialsUserConfiguration;
 import com.earth2me.essentials.config.entities.CommandCooldown;
 import com.earth2me.essentials.config.entities.LazyLocation;
 import com.earth2me.essentials.config.holders.UserConfigHolder;
+import com.earth2me.essentials.userstorage.BalanceAccount;
 import com.earth2me.essentials.userstorage.ModernUserMap;
 import com.earth2me.essentials.utils.NumberUtil;
 import com.earth2me.essentials.utils.StringUtil;
@@ -36,7 +37,8 @@ public abstract class UserData extends PlayerExtension implements IConf {
     protected final transient Essentials ess;
     private final EssentialsUserConfiguration config;
     private UserConfigHolder holder;
-    private BigDecimal money;
+    // Taken before the config is read: from then on this account can't be dropped and reloaded from an older file.
+    final transient BalanceAccount account;
 
     protected UserData(final Player base, final IEssentials ess) {
         super(base);
@@ -48,11 +50,14 @@ public abstract class UserData extends PlayerExtension implements IConf {
             throw new RuntimeException("Unable to create userdata folder!");
         }
 
+        account = ((ModernUserMap) this.ess.getUsers()).getBalanceAccount(base.getUniqueId());
         config = new EssentialsUserConfiguration(base.getName(), base.getUniqueId(), new File(folder, base.getUniqueId() + ".yml"));
         config.setSaveHook(() -> {
+            holder.money(account.getBalance());
             config.setRootHolder(UserConfigHolder.class, holder);
         });
-        reloadConfig();
+        loadHolder();
+        account.initBalance(_getMoney());
 
         if (config.getUsername() == null) {
             config.setUsername(getLastAccountName());
@@ -81,6 +86,16 @@ public abstract class UserData extends PlayerExtension implements IConf {
 
     @Override
     public final void reloadConfig() {
+        account.lock();
+        try {
+            loadHolder();
+            account.setBalance(_getMoney());
+        } finally {
+            account.unlock();
+        }
+    }
+
+    private void loadHolder() {
         config.load();
         try {
             holder = config.getRootNode().get(UserConfigHolder.class);
@@ -88,7 +103,6 @@ public abstract class UserData extends PlayerExtension implements IConf {
             ess.getLogger().log(Level.SEVERE, "Error while reading user config: " + config.getFile().getName(), e);
             throw new RuntimeException(e);
         }
-        money = _getMoney();
     }
 
     private BigDecimal _getMoney() {
@@ -116,25 +130,37 @@ public abstract class UserData extends PlayerExtension implements IConf {
     }
 
     public BigDecimal getMoney() {
-        return money;
+        return account.getBalance();
     }
 
     public void setMoney(final BigDecimal value, final boolean throwError) throws MaxMoneyException {
+        account.lock();
+        try {
+            storeMoney(value, throwError);
+        } finally {
+            account.unlock();
+        }
+        stopTransaction();
+    }
+
+    /**
+     * Sets the balance without saving it. The caller holds the lock of the account and calls
+     * {@link #stopTransaction()} after releasing it; a save always writes the balance current at that time.
+     */
+    final void storeMoney(final BigDecimal value, final boolean throwError) throws MaxMoneyException {
         final BigDecimal maxMoney = ess.getSettings().getMaxMoney();
         final BigDecimal minMoney = ess.getSettings().getMinMoney();
+        BigDecimal money = value;
         if (value.compareTo(maxMoney) > 0) {
             if (throwError) {
                 throw new MaxMoneyException();
             }
             money = maxMoney;
-        } else {
-            money = value;
         }
         if (money.compareTo(minMoney) < 0) {
             money = minMoney;
         }
-        holder.money(money);
-        stopTransaction();
+        account.setBalance(money);
     }
 
     private String getHomeName(String search) {

@@ -57,8 +57,13 @@ public final class NumberUtil {
         return twoDPlaces.format(value);
     }
 
+    // NumberFormat is not thread safe, and balances are displayed from many threads
+    private static String threadSafeFormat(final NumberFormat format, final BigDecimal value) {
+        return ((NumberFormat) format.clone()).format(value);
+    }
+
     public static String formatAsCurrency(final BigDecimal value) {
-        String str = currencyFormat.format(value);
+        String str = threadSafeFormat(currencyFormat, value);
         if (str.endsWith(".00")) {
             str = str.substring(0, str.length() - 3);
         }
@@ -66,7 +71,7 @@ public final class NumberUtil {
     }
 
     public static String formatAsPrettyCurrency(final BigDecimal value) {
-        String str = PRETTY_FORMAT.format(value);
+        String str = threadSafeFormat(PRETTY_FORMAT, value);
         if (str.endsWith(".00")) {
             str = str.substring(0, str.length() - 3);
         }

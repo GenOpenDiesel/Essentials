@@ -8,6 +8,7 @@ import com.earth2me.essentials.economy.EconomyLayer;
 import com.earth2me.essentials.economy.EconomyLayers;
 import com.earth2me.essentials.messaging.IMessageRecipient;
 import com.earth2me.essentials.messaging.SimpleMessageRecipient;
+import com.earth2me.essentials.userstorage.BalanceAccount;
 import com.earth2me.essentials.utils.DateUtil;
 import com.earth2me.essentials.utils.EnumUtil;
 import com.earth2me.essentials.utils.FormatUtil;
@@ -293,7 +294,7 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
         if (value.signum() == 0) {
             return;
         }
-        setMoney(getMoney().add(value), cause);
+        changeMoney(balance -> balance.add(value), cause);
         sendTl("addedToAccount", AdventureUtil.parsed(NumberUtil.displayCurrency(value, ess)));
         if (initiator != null) {
             initiator.sendTl("addedToOthersAccount", AdventureUtil.parsed(NumberUtil.displayCurrency(value, ess)), getDisplayName(), AdventureUtil.parsed(NumberUtil.displayCurrency(getMoney(), ess)));
@@ -319,8 +320,7 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
             }
             value = preTransactionEvent.getAmount();
 
-            setMoney(getMoney().subtract(value), cause);
-            reciever.setMoney(reciever.getMoney().add(value), cause);
+            transferMoney(reciever, value, cause);
             sendTl("moneySentTo", AdventureUtil.parsed(NumberUtil.displayCurrency(value, ess)), reciever.getDisplayName());
             reciever.sendTl("moneyRecievedFrom", AdventureUtil.parsed(NumberUtil.displayCurrency(value, ess)), getDisplayName());
             final TransactionEvent transactionEvent = new TransactionEvent(this.getSource(), reciever, value);
@@ -328,6 +328,45 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
         } else {
             throw new ChargeException("notEnoughMoney", AdventureUtil.parsed(NumberUtil.displayCurrency(value, ess)));
         }
+    }
+
+    /**
+     * Moves money between two accounts: either both balances change or neither does.
+     */
+    private void transferMoney(final User receiver, final BigDecimal value, final UserBalanceUpdateEvent.Cause cause) throws MaxMoneyException, ChargeException {
+        // Asks the permissions plugin, so do it before locking
+        final BigDecimal lowestBalance = getLowestBalance(true);
+        final BigDecimal senderBalance;
+        final BigDecimal receiverBalance;
+
+        BalanceAccount.lockBoth(account, receiver.account);
+        try {
+            final BigDecimal oldBalance = getMoney();
+            if (!isAffordable(oldBalance, value, lowestBalance)) {
+                throw new ChargeException("notEnoughMoney", AdventureUtil.parsed(NumberUtil.displayCurrency(value, ess)));
+            }
+            if (account != receiver.account && receiver.getMoney().add(value).compareTo(ess.getSettings().getMaxMoney()) > 0) {
+                throw new MaxMoneyException();
+            }
+
+            senderBalance = writeMoney(oldBalance, oldBalance.subtract(value), cause);
+            final BigDecimal taken = oldBalance.subtract(getMoney());
+            try {
+                final BigDecimal oldReceiverBalance = receiver.getMoney();
+                receiverBalance = receiver.writeMoney(oldReceiverBalance, oldReceiverBalance.add(value), cause);
+            } catch (final MaxMoneyException | RuntimeException ex) {
+                // Only when a listener or another economy plugin interferes
+                writeMoney(getMoney(), getMoney().add(taken), cause);
+                stopTransaction();
+                throw ex;
+            }
+        } finally {
+            receiver.account.unlock();
+            account.unlock();
+        }
+
+        saveMoney(senderBalance);
+        receiver.saveMoney(receiverBalance);
     }
 
     @Override
@@ -341,11 +380,35 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
     }
 
     public void takeMoney(final BigDecimal value, final CommandSource initiator, final UserBalanceUpdateEvent.Cause cause) {
+        takeMoney(value, initiator, cause, null);
+    }
+
+    /**
+     * Same as {@link #canAfford(BigDecimal)} followed by {@link #takeMoney(BigDecimal)}, but nothing can spend the
+     * money in between.
+     *
+     * @return false if the user can't afford it; nothing is taken then.
+     */
+    public boolean takeMoneyIfAffordable(final BigDecimal value) {
+        return takeMoney(value, null, UserBalanceUpdateEvent.Cause.UNKNOWN, value.signum() > 0 ? getLowestBalance(true) : null);
+    }
+
+    /**
+     * @param lowestBalance the balance which has to be left, or null to take the money without checking
+     * @return false if less than lowestBalance would be left; nothing is taken then.
+     */
+    public boolean takeMoney(final BigDecimal value, final CommandSource initiator, final UserBalanceUpdateEvent.Cause cause, final BigDecimal lowestBalance) {
         if (value.signum() == 0) {
-            return;
+            return true;
         }
         try {
-            setMoney(getMoney().subtract(value), cause);
+            final BigDecimal result = changeMoney(balance -> {
+                final BigDecimal remaining = balance.subtract(value);
+                return lowestBalance != null && remaining.compareTo(lowestBalance) < 0 ? null : remaining;
+            }, cause);
+            if (result == null) {
+                return false;
+            }
         } catch (final MaxMoneyException ex) {
             ess.getLogger().log(Level.WARNING, "Invalid call to takeMoney, total balance can't be more than the max-money limit.", ex);
         }
@@ -353,6 +416,7 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
         if (initiator != null) {
             initiator.sendTl("takenFromOthersAccount", AdventureUtil.parsed(NumberUtil.displayCurrency(value, ess)), getDisplayName(), AdventureUtil.parsed(NumberUtil.displayCurrency(getMoney(), ess)));
         }
+        return true;
     }
 
     @Override
@@ -364,11 +428,15 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
         if (cost.signum() <= 0) {
             return true;
         }
-        final BigDecimal remainingBalance = getMoney().subtract(cost);
-        if (!permcheck || isAuthorized("essentials.eco.loan")) {
-            return remainingBalance.compareTo(ess.getSettings().getMinMoney()) >= 0;
-        }
-        return remainingBalance.signum() >= 0;
+        return isAffordable(getMoney(), cost, getLowestBalance(permcheck));
+    }
+
+    private BigDecimal getLowestBalance(final boolean permcheck) {
+        return !permcheck || isAuthorized("essentials.eco.loan") ? ess.getSettings().getMinMoney() : BigDecimal.ZERO;
+    }
+
+    private static boolean isAffordable(final BigDecimal balance, final BigDecimal cost, final BigDecimal lowestBalance) {
+        return cost.signum() <= 0 || balance.subtract(cost).compareTo(lowestBalance) >= 0;
     }
 
     public void dispose() {
@@ -653,14 +721,47 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
     }
 
     public void setMoney(final BigDecimal value, final UserBalanceUpdateEvent.Cause cause) throws MaxMoneyException {
+        changeMoney(balance -> value, cause);
+    }
+
+    /**
+     * Calculates a new balance from the current one and sets it, as one step: no other thread can change the balance
+     * in between. Anything which depends on the current balance has to be done here and not with {@link #getMoney()}
+     * and {@link #setMoney(BigDecimal)}.
+     *
+     * @param change calculates the new balance; it runs with the account locked, so it must not touch other accounts
+     * @return the calculated balance, or null if change returned null and the balance was left alone
+     */
+    public <E extends Exception> BigDecimal changeMoney(final BalanceChange<E> change, final UserBalanceUpdateEvent.Cause cause) throws E, MaxMoneyException {
+        final BigDecimal result;
+        final BigDecimal written;
+        account.lock();
+        try {
+            final BigDecimal oldBalance = getMoney();
+            result = change.apply(oldBalance);
+            written = result == null ? null : writeMoney(oldBalance, result, cause);
+        } finally {
+            account.unlock();
+        }
+        saveMoney(written);
+        return result;
+    }
+
+    /**
+     * Fires the event and sets the balance. The caller holds the lock of the account and calls
+     * {@link #saveMoney(BigDecimal)} with the result after releasing it.
+     * <p>
+     * The event has to be fired under the lock, as listeners may replace the new balance and rely on the old one.
+     *
+     * @return the balance set, or null if the economy is disabled
+     */
+    private BigDecimal writeMoney(final BigDecimal oldBalance, final BigDecimal value, final UserBalanceUpdateEvent.Cause cause) throws MaxMoneyException {
         if (ess.getSettings().isEcoDisabled()) {
             if (ess.getSettings().isDebug()) {
                 ess.getLogger().info("Internal economy functions disabled, aborting balance change.");
             }
-            return;
+            return null;
         }
-        final BigDecimal oldBalance = _getMoney();
-
         final UserBalanceUpdateEvent updateEvent = new UserBalanceUpdateEvent(this.getBase(), oldBalance, value, cause);
         ess.getServer().getPluginManager().callEvent(updateEvent);
         final BigDecimal newBalance = updateEvent.getNewBalance();
@@ -669,7 +770,15 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
         if (layer != null && (layer.hasAccount(getBase()) || layer.createPlayerAccount(getBase()))) {
             layer.set(getBase(), newBalance);
         }
-        super.setMoney(newBalance, true);
+        storeMoney(newBalance, true);
+        return newBalance;
+    }
+
+    private void saveMoney(final BigDecimal newBalance) {
+        if (newBalance == null) {
+            return;
+        }
+        stopTransaction();
         Trade.log("Update", "Set", "API", getName(), new Trade(newBalance, ess), null, null, null, newBalance, ess);
     }
 
@@ -677,11 +786,26 @@ public class User extends UserData implements Comparable<User>, IMessageRecipien
         if (ess.getSettings().isEcoDisabled() || !EconomyLayers.isLayerSelected() || super.getMoney().equals(value)) {
             return;
         }
+        if (!account.tryLock()) {
+            // The balance is being changed right now, which updates the cache too
+            return;
+        }
         try {
             super.setMoney(value, false);
         } catch (final MaxMoneyException ex) {
             // We don't want to throw any errors here, just updating a cache
+        } finally {
+            account.unlock();
         }
+    }
+
+    @FunctionalInterface
+    public interface BalanceChange<E extends Exception> {
+        /**
+         * @param balance the current balance
+         * @return the new balance, or null to leave it alone
+         */
+        BigDecimal apply(BigDecimal balance) throws E;
     }
 
     @SuppressWarnings("deprecation")

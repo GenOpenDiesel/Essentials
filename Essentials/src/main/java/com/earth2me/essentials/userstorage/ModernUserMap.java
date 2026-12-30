@@ -6,6 +6,7 @@ import com.earth2me.essentials.utils.NumberUtil;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
 import com.google.common.cache.LoadingCache;
+import com.google.common.collect.MapMaker;
 import net.ess3.api.IEssentials;
 import org.bukkit.entity.Player;
 
@@ -25,6 +26,8 @@ public class ModernUserMap extends CacheLoader<UUID, User> implements IUserMap {
     private final transient ModernUUIDCache uuidCache;
     private final transient LoadingCache<UUID, User> userCache;
     private final transient ConcurrentMap<UUID, User> onlineUserCache;
+    // Weak values: an account stays here for as long as any User instance (or a pending save of one) refers to it.
+    private final transient ConcurrentMap<UUID, BalanceAccount> balanceAccounts = new MapMaker().weakValues().makeMap();
 
     private final boolean debugPrintStackWithWarn;
     private final long debugMaxWarnsPerType;
@@ -113,6 +116,13 @@ public class ModernUserMap extends CacheLoader<UUID, User> implements IUserMap {
         userCache.put(user.getUUID(), user);
         debugLogCache(user);
         return user;
+    }
+
+    /**
+     * Gets the balance shared by all User instances of the given UUID.
+     */
+    public BalanceAccount getBalanceAccount(final UUID uuid) {
+        return balanceAccounts.computeIfAbsent(uuid, BalanceAccount::new);
     }
 
     public ConcurrentMap<UUID, User> getOnlineUserCache() {
@@ -234,6 +244,7 @@ public class ModernUserMap extends CacheLoader<UUID, User> implements IUserMap {
 
     public void invalidate(final UUID uuid) {
         userCache.invalidate(uuid);
+        balanceAccounts.remove(uuid);
         uuidCache.removeCache(uuid);
     }
 

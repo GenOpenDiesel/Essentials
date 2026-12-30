@@ -52,6 +52,19 @@ Wyższe rangi dziedziczą bypass, jeśli dziedziczą tę grupę. Dostęp do `/tp
 i `/tphere` jest nadal wymagany. `/tpo nick` oraz `/tpohere nick` także pozostają
 dostępne jako osobne komendy. Prośby `/tpa` i `/tpahere` zachowują dotychczasowe zasady.
 
+## Saldo zmieniane z wielu wątków
+
+Od 30 grudnia 2026 r. każda zmiana salda (odczyt, sprawdzenie środków, obliczenie, zapis) odbywa się
+pod blokadą konta, wspólną dla wszystkich obiektów `User` tego samego UUID (`BalanceAccount`).
+Dotyczy to Vaulta, `api/Economy`, `/pay`, `/eco`, `/sell`, opłat za komendy i tabliczek. Dwie operacje naraz
+nie nadpisują się i nie wydają tych samych pieniędzy; odczyt salda nie czeka na blokadę.
+
+- Kod zależny od bieżącego salda ma używać `User.changeMoney`, a nie `getMoney` i `setMoney` osobno.
+- `/pay` blokuje oba konta w kolejności UUID i sprawdza środki oraz `max-money` przed pobraniem pieniędzy.
+  `payUser` po `MaxMoneyException` niczego nie pobrał, więc wywołujący nie może oddawać kwoty nadawcy.
+- `UserBalanceUpdateEvent` jest wywoływany pod blokadą. Czekanie na blokadę ma limit (10 s, a 1 s, gdy wątek
+  trzyma już inne konto); po nim leci `IllegalStateException`, a saldo zostaje bez zmian.
+
 ## Weryfikacja i pliki
 
 13 listopada 2026 r. przeszły wszystkie 92 testy głównego EssentialsX (0 błędów,
